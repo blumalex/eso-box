@@ -29,6 +29,26 @@ section { margin-bottom: 20px; }
 .tile .label { color: var(--ink2); font-size: 12px; }
 .tile .value { font-size: 19px; font-weight: 600; display: flex; align-items: center; gap: 6px; margin: 2px 0; }
 .tile .sub { color: var(--ink2); font-size: 12px; overflow-wrap: anywhere; }
+button.tile { font: inherit; color: inherit; text-align: left; width: 100%; cursor: pointer; display: flex; flex-direction: column; }
+button.tile:hover { background: #222220; }
+button.tile .label::after { content: "›"; float: right; font-size: 16px; line-height: 1; }
+dialog {
+  background: var(--surface); color: var(--ink); border: 1px solid var(--border); border-radius: 12px; padding: 0;
+  width: min(560px, calc(100vw - 24px)); max-height: min(80vh, 760px); overflow: auto;
+}
+dialog::backdrop { background: rgba(0,0,0,0.6); }
+.dhead { position: sticky; top: 0; background: var(--surface); display: flex; align-items: center; gap: 8px; padding: 12px 12px 10px 16px; border-bottom: 1px solid var(--grid); }
+.dhead h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.dhead button { margin-left: auto; font: inherit; font-size: 13px; color: var(--ink2); background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+.upd { padding: 12px 16px; border-bottom: 1px solid var(--grid); }
+.upd:last-child { border-bottom: 0; }
+.upd .top { display: flex; align-items: center; gap: 6px; }
+.upd .name { font-weight: 600; overflow-wrap: anywhere; }
+.upd .kind { margin-left: auto; font-size: 12px; color: var(--ink2); white-space: nowrap; }
+.upd .kind.security { color: var(--warning); font-weight: 600; }
+.upd .line { color: var(--ink2); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.upd ul { margin: 6px 0 2px; padding-left: 18px; font-size: 13px; }
+.upd li + li { margin-top: 2px; }
 .icon {
   flex: none; width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center;
   font-size: 12px; font-weight: 700; color: #fff;
@@ -108,6 +128,11 @@ th { color: var(--ink2); font-weight: 600; position: sticky; top: 0; background:
   <div class="charts" id="charts"></div>
 </section>
 
+<dialog id="updates" aria-labelledby="upd-h">
+  <div class="dhead"><div><h3 id="upd-h">Updates waiting</h3><div class="note" id="upd-note"></div></div><button type="button" id="upd-close">Close</button></div>
+  <div id="upd-list"></div>
+</dialog>
+
 <script>
 const MIN = 60, HOUR = 3600, DAY = 86400, UNIT = { h: HOUR, d: DAY }, MAX_S = 30 * DAY;
 const CHIPS = ["1h", "6h", "24h", "7d", "30d"];
@@ -185,11 +210,42 @@ function dur(sec) {
 
 /* ---------- Now: tiles ---------- */
 const GLYPH = { good: "✓", warning: "!", critical: "✕" };
-function tile(label, value, sub, state) {
-  return el("div", { class: "tile" },
+function tile(label, value, sub, state, onOpen) {
+  const t = el(onOpen ? "button" : "div", onOpen ? { class: "tile", type: "button", "aria-haspopup": "dialog" } : { class: "tile" },
     el("div", { class: "label" }, label),
     el("div", { class: "value" }, state ? el("span", { class: "icon " + state, "aria-hidden": "true" }, GLYPH[state]) : null, value),
     sub ? el("div", { class: "sub" }, sub) : null);
+  if (onOpen) t.onclick = onOpen;
+  return t;
+}
+
+/* ---------- Updates: the list behind the tile ---------- */
+const KIND = {
+  security: () => ({ label: "Security fix", state: "warning" }),
+  bugfix: () => ({ label: "Bug fix · not critical" }),
+  other: u => ({ label: "From " + u.origin }),
+};
+const dlg = document.getElementById("updates");
+document.getElementById("upd-close").onclick = () => dlg.close();
+dlg.addEventListener("click", ev => { if (ev.target === dlg) dlg.close(); });  // a tap on the backdrop
+function updRow(u) {
+  const k = KIND[u.kind](u), f = u.fixes;
+  return el("div", { class: "upd" },
+    el("div", { class: "top" }, k.state ? el("span", { class: "icon " + k.state, "aria-hidden": "true" }, GLYPH[k.state]) : null,
+      el("span", { class: "name" }, u.name), el("span", { class: "kind " + u.kind }, k.label)),
+    u.what ? el("div", { class: "line" }, u.what) : null,
+    el("div", { class: "line" }, `${u.from ?? "not installed"} → ${u.to}`),
+    u.packages.length > 1 ? el("div", { class: "line" }, `${u.packages.length} packages: ${u.packages.join(", ")}`) : null,
+    f && f.items.length ? el("ul", {}, ...f.items.map(t => el("li", {}, t))) : el("div", { class: "line" }, "No changelog to read"),
+    f && f.cves.length ? el("div", { class: "line" }, f.cves.join(", ")) : null,
+    el("div", { class: "line" }, u.auto ? "Installs automatically with the daily unattended upgrade" : "Waits for you: sudo apt full-upgrade"));
+}
+function openUpdates() {
+  const rows = status.pending, n = rows.reduce((a, u) => a + u.packages.length, 0);
+  document.getElementById("upd-h").textContent = `${n} update${n === 1 ? "" : "s"} waiting`;
+  document.getElementById("upd-note").textContent = `checked ${time(status.checks.ts)}`;
+  document.getElementById("upd-list").replaceChildren(...rows.map(updRow));
+  dlg.showModal();
 }
 function renderTiles() {
   const st = status, r = st.reading || {}, c = st.checks || {}, now = st.now;
@@ -213,7 +269,7 @@ function renderTiles() {
       : tile("Restart", "Not needed", "kernel " + st.kernel, "good"));
     if (c.updates != null)  // only where apt-check exists (Debian/Ubuntu)
       T.push(tile("Updates", `${c.updates} waiting`, c.security ? `${c.security} are security updates` : "none are security updates",
-        c.security ? "warning" : null));
+        c.security ? "warning" : null, st.pending?.length ? openUpdates : null));
     T.push(c.failed.length
       ? tile("Failed services", String(c.failed.length), c.failed.join(", "), "critical")
       : tile("Failed services", "None", "system and user", "good"));

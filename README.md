@@ -184,7 +184,10 @@ the laptop needs this repo, for the client file. In Claude Code's `/config` on t
 
 - **Now:** restart needed, pending updates (Debian/Ubuntu), failed services, out-of-memory kills
   since boot, disk health, power (laptops), uptime, CPU, temperatures, fans, memory and memory
-  pressure, disk, and Claude Code's sessions and memory.
+  pressure, disk, and Claude Code's sessions and memory. Tap the updates tile for the list: each
+  package, what it is, old and new version, whether it's a security fix (Ubuntu's security
+  pockets; those install by themselves when unattended-upgrades is on), a bug fix or from another
+  repo, and what its changelog says it fixes, CVEs included.
 - **History:** the past 1 hour, 6 hours, 24 hours, 7 days or 30 days, or any number of hours or
   days up to 30 ("Last 36 hours"), of CPU, temperatures, time the CPU spent throttled by heat
   (Intel), fans, memory, memory pressure and battery, from a reading every minute, kept 31 days

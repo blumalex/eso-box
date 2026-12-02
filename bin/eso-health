@@ -27,6 +27,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+try:
+    import apt_pkg  # python3-apt, which apt-check itself needs; without it, no list behind the updates tile
+except ImportError:
+    apt_pkg = None
+
 HOME = os.path.expanduser("~")
 DATA = os.path.join(HOME, ".local/share/eso-box")
 DB = os.path.join(DATA, "health.db")
@@ -306,7 +311,93 @@ def run_checks():
     }
 
 
+def changelog_notes(name, ver, installed):
+    """What the changelog says the versions after `installed` fix: its top-level items and the CVEs
+    they name (only the newest entry for a new package). apt-get fetches it from the distribution."""
+    p = subprocess.run(["apt-get", "changelog", f"{name}={ver}"], capture_output=True, text=True,
+                       timeout=30)
+    if p.returncode:
+        return None  # no changelog to fetch: most third-party repos have none
+    items, body, entries = [], [], 0
+    for line in p.stdout.splitlines():
+        head = re.match(r"\S+ \(([^)]+)\) ", line)
+        if head:
+            entries += 1
+            if apt_pkg.version_compare(head[1], installed) <= 0 if installed else entries > 1:
+                break
+        elif line.startswith("  * "):
+            items.append(line[4:].strip())
+        elif items and re.match(r" {4}[^ -]", line):  # a wrapped "*" item; "    - " lines are its details
+            items[-1] += " " + line.strip()
+        body.append(line)
+    items = list(dict.fromkeys(re.sub(r"^SECURITY UPDATE: ", "", t)[:300] for t in items))
+    more = len(items) - 8
+    return {"items": items[:8] + ([f"and {more} more in the changelog"] if more > 0 else []),
+            "cves": list(dict.fromkeys(re.findall(r"CVE-\d{4}-\d+", "\n".join(body))))}
+
+
+KIND_ORDER = {"security": 0, "bugfix": 1, "other": 2}
+notes_cache = {}  # (source, new version, installed version) -> changelog_notes(), for the updates still waiting
+
+
+def pending_updates():
+    """The packages apt-check counts (its -p names them), one row per source package and version:
+    what it is, old -> new version, its kind and its changelog notes. A security fix is one with a
+    newer version in an Ubuntu security pocket, as apt-check counts it; "other" is a third-party
+    repo. Only security fixes install by themselves, and only with unattended-upgrades on (Ubuntu's
+    default; it takes other repos only if you add them to its origins)."""
+    if not apt_pkg or not os.path.exists(APT_CHECK):
+        return None
+    p = subprocess.run([APT_CHECK, "-p"], capture_output=True, text=True, timeout=300)
+    if p.returncode:
+        raise OSError(p.stderr.strip())
+    apt_pkg.init()
+    unattended = apt_pkg.config.find_i("APT::Periodic::Unattended-Upgrade", 0) > 0
+    cache = apt_pkg.Cache(None)
+    depcache = apt_pkg.DepCache(cache)
+    recs = apt_pkg.PackageRecords(cache)
+    rows = {}
+    for name in p.stderr.split():
+        pkg = cache[name]
+        cand, inst = depcache.get_candidate_ver(pkg), pkg.current_ver
+        recs.lookup(cand.file_list[0])
+        source = recs.source_pkg or name
+        recs.lookup(cand.translated_description.file_list[0])
+        newer = [f for v in pkg.version_list for f, _ in v.file_list
+                 if not inst or apt_pkg.version_compare(v.ver_str, inst.ver_str) > 0]
+        origin = cand.file_list[0][0].origin
+        kind = ("security" if any(f.origin.startswith("Ubuntu") and f.archive.endswith("-security") for f in newer)
+                else "bugfix" if origin.startswith("Ubuntu") else "other")
+        row = rows.setdefault((source, cand.ver_str, inst and inst.ver_str), {
+            "name": source, "packages": [], "what": recs.short_desc, "from": inst and inst.ver_str,
+            "to": cand.ver_str, "kind": kind, "origin": origin, "auto": unattended and kind == "security"})
+        row["packages"].append(name)
+        if name == source:  # a group reads as its main package
+            row["what"] = recs.short_desc
+    online = True
+    for key, row in rows.items():
+        row["packages"].sort()
+        if len(row["packages"]) == 1:
+            row["name"] = row["packages"][0]
+        if key not in notes_cache and online:
+            try:
+                notes_cache[key] = changelog_notes(row["packages"][0], row["to"], row["from"])
+            except subprocess.TimeoutExpired:
+                online = False  # offline: the rest wait for the next check rather than 30 s each now
+        row["fixes"] = notes_cache.get(key)
+    for key in set(notes_cache) - set(rows):
+        del notes_cache[key]
+    return sorted(rows.values(), key=lambda r: (KIND_ORDER[r["kind"]], r["name"]))
+
+
+# The waiting updates as of the last check (None until the first one ends, when it failed, or
+# without apt). Kept in memory, not in the checks table: with changelog notes they can run to tens
+# of kB per check.
+pending = None
+
+
 def check_loop():
+    global pending
     while True:
         try:
             data = run_checks()
@@ -315,6 +406,11 @@ def check_loop():
         with db() as con:
             con.execute("INSERT OR REPLACE INTO checks VALUES (?, ?)",
                         (int(time.time()), json.dumps(data)))
+        try:
+            pending = pending_updates()
+        except (OSError, ValueError, KeyError, SystemError, subprocess.SubprocessError):
+            traceback.print_exc()
+            pending = None
         time.sleep(CHECK_EVERY_S)
 
 
@@ -391,6 +487,7 @@ def api_status():
         "first_reading": first,
         "reading": dict(last) if last else None,
         "checks": dict(json.loads(chk["data"]), ts=chk["ts"]) if chk else None,
+        "pending": pending,
     }
 
 
