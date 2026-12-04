@@ -19,6 +19,42 @@ if [ -n "$title" ]; then
   # A name that was never one of Claude's titles came from /rename: keep it.
   [ -z "$named" ] || grep -qxF -- "$named" <<<"$titles" || exit 0
 else
+  # After a /clear: Claude Code copies the session's name into the new conversation and never
+  # titles a named one, so the tab would keep the old title. If the name is still the carried one
+  # and this hook gave it, title the conversation from its first prompt with a hook-free Haiku call
+  # (2-3 s, on one prompt per /clear). A /rename name, or /clear <name>, is kept. To tell them
+  # apart, follow the /clear chain back: the hook gave the name if it was one of Claude's titles
+  # there, a ☏ phone title, or a title made here (kept in ~/.local/state/eso-rc-title/<session id>).
+  sid=$(basename "$transcript" .jsonl) state=~/.local/state/eso-rc-title
+  hook_gave_name() {
+    local t=$transcript n par
+    [[ $named == "☏ "* ]] && return 0
+    for n in {1..50}; do
+      grep -F '"type":"ai-title"' "$t" | jq -r '.aiTitle // empty' | grep -qxF -- "$named" && return 0
+      grep -qxF -- "$named" "$state/$(basename "$t" .jsonl)" 2>/dev/null && return 0
+      par=$(grep -F '"via":"clear"' "$t" | tail -n 1 | jq -r '.sessions[0].id // empty')
+      [ -n "$par" ] && t=$(ls ~/.claude/projects/*/"$par".jsonl 2>/dev/null | head -n 1) && [ -n "$t" ] || return 1
+    done
+    return 1
+  }
+  if [ "$event" = UserPromptSubmit ] && [ -n "$named" ] && [ ! -e "$state/$sid" ] &&
+     grep -qF '"via":"clear"' "$transcript" &&
+     [ "$(grep -F '"type":"custom-title"' "$transcript" | head -n 1 | jq -r '.customTitle // empty')" = "$named" ] &&
+     hook_gave_name; then
+    first=$(jq -rn 'first(inputs | select(.type == "user" and .isMeta != true) | .message.content
+                          | select(type == "string" and (startswith("<") | not))) // empty' "$transcript" 2>/dev/null)
+    [ -n "$first" ] || first=$(jq -r '.prompt // empty' <<<"$in")
+    [ "${#first}" -ge 10 ] || exit 0  # too short to title ("hi"): try on the next prompt
+    to=(); command -v timeout >/dev/null && to=(timeout 4)  # macOS has none: the hook's 5 s limit applies
+    title=$(cd /tmp && printf '%s' "${first:0:2000}" | "${to[@]}" env -i HOME="$HOME" PATH="$PATH" claude -p \
+      --setting-sources "" --settings '{"disableAllHooks":true}' --strict-mcp-config --tools "" \
+      --no-session-persistence --model haiku --system-prompt 'You are naming a coding session so the user can pick it out of a long list of sessions, from its first message below. Reply with the title only: a noun phrase of two to five words in sentence case (capitalize only the first word, plus proper nouns, acronyms and code identifiers exactly as written). Lead with the most specific thing the user named (component, feature, file, function, error). Leave out request verbs such as fix, add, check or investigate, and do not end on a noun like review or investigation. A question gets the topic asked about.' \
+      2>/dev/null | head -n 1 | tr -d '"' | sed 's/[. ]*$//' | cut -c1-80)
+    [ -n "$title" ] || exit 0
+    mkdir -p "$state" && printf '%s\n' "$title" >"$state/$sid"  # once per /clear; read by later /clears
+    jq -nc --arg e "$event" --arg t "$title" '{hookSpecificOutput: {hookEventName: $e, sessionTitle: $t}}'
+    exit 0
+  fi
   # No title from Claude: a conversation started on the phone and resumed in a terminal. claude.ai
   # titled it and that title never reaches the box, so the tab says "Claude Code". Name the session
   # after the phone's title, marked "☏ · " as eso-phone-sync does. Only in a tmux tab, and on a

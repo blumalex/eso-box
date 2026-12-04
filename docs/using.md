@@ -39,7 +39,9 @@ After the move, the session switches freely between laptop and phone as above.
 
 Each session's Remote Control entry starts as `<hostname>-<adjective>-<animal>` and is renamed
 from the first message of a new conversation. eso-rc-title renames it to Claude's own title on
-every message, and leaves a name you set with `/rename` alone.
+every message, and leaves a name you set with `/rename` alone. After a `/clear`, Claude Code keeps
+the old name and makes no new title, so eso-rc-title titles the new conversation itself from its
+first prompt (a quick Haiku call, 2-3 s on that one prompt).
 
 `/resume` inside a running session keeps that session's phone entry, and Claude Code stops sending
 the resumed conversation's details to it, so the name sticks. `claude --resume` (the picker, at
