@@ -12,6 +12,7 @@ Off-box status (optional): put a healthchecks.io ping URL in ~/.config/eso-box/h
 and every 15 minutes the box sends it a plain-text status. healthchecks.io then shows the last
 status when the box is down, and alerts you when the pings stop.
 """
+import contextlib
 import glob
 import ipaddress
 import json
@@ -71,10 +72,15 @@ READING_COLS = ["cpu", "load1", "mem_used", "mem_total", "swap_used", "cpu_temp"
                 "fan1", "fan2", "throttle_pct", "mem_pressure"]
 
 
+@contextlib.contextmanager
 def db():
     con = sqlite3.connect(DB, timeout=10)
     con.row_factory = sqlite3.Row
-    return con
+    try:
+        with con:  # commits, or rolls back on an error; it does not close
+            yield con
+    finally:
+        con.close()
 
 
 def init_db():
