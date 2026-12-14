@@ -79,6 +79,11 @@ What we ran into running a box, and how eso-box handles each one.
 - **Updates:** Ubuntu installs security updates by itself but doesn't reboot (a reboot ends tmux
   sessions). Check `/var/run/reboot-required` now and then, and reboot when it's convenient,
   after `eso-snapshot`, so the sessions you have open come back.
+- **Run `sudo apt full-upgrade` inside tmux, not in a plain SSH shell.** If Tailscale is among the
+  updates, `tailscaled` restarts and drops every Tailscale SSH connection. tmux sessions keep
+  running, but an `apt` started over plain SSH loses its terminal: ours installed everything, then
+  hung holding the package lock, which blocks the automatic security updates. Fix:
+  `sudo kill <apt's pid>`, then `sudo dpkg --configure -a`, and run the upgrade again.
 - **Lid closed:** logind doesn't log lid events when told to ignore them; heat is the real
   caveat, so leave the vents clear.
 
